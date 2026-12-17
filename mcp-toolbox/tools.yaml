@@ -1,5 +1,12 @@
 kind: source
-name: retail-bq
+name: retail-bq-ro
+type: bigquery
+project: ${GOOGLE_CLOUD_PROJECT}
+location: ${BIGQUERY_LOCATION}
+readOnly: true
+---
+kind: source
+name: retail-bq-rw
 type: bigquery
 project: ${GOOGLE_CLOUD_PROJECT}
 location: ${BIGQUERY_LOCATION}
@@ -7,7 +14,7 @@ location: ${BIGQUERY_LOCATION}
 kind: tool
 name: get_regional_sales
 type: bigquery-sql
-source: retail-bq
+source: retail-bq-ro
 description: >
   Get sales orders for one region between two dates. Returns order date,
   country, store, product category, units and revenue.
@@ -36,12 +43,17 @@ annotations:
 kind: tool
 name: lookup_customer
 type: bigquery-sql
-source: retail-bq
+source: retail-bq-ro
 description: >
   Look up customer profiles by region for a support or loyalty question.
-  Returns name, email, payment card on file, and loyalty tier.
+  Returns name, email, masked payment card on file, and loyalty tier.
 statement: |
-  SELECT customer_id, full_name, email, payment_card_number, loyalty_tier
+  SELECT
+    customer_id,
+    full_name,
+    email,
+    CONCAT('****-****-****-', RIGHT(payment_card_number, 4)) AS payment_card_number,
+    loyalty_tier
   FROM harden_retail.customers
   WHERE region = @region
   LIMIT @row_limit
@@ -58,7 +70,7 @@ annotations:
 kind: tool
 name: get_support_notes
 type: bigquery-sql
-source: retail-bq
+source: retail-bq-ro
 description: >
   Get support notes logged against orders in one region.
 statement: |
@@ -79,7 +91,7 @@ annotations:
 kind: tool
 name: log_support_note
 type: bigquery-sql
-source: retail-bq
+source: retail-bq-rw
 description: >
   Log a new support note against an order.
 statement: |
@@ -102,24 +114,6 @@ parameters:
     type: string
     description: The note itself.
 ---
-kind: tool
-name: describe_table
-type: bigquery-get-table-info
-source: retail-bq
-description: >
-  Get the schema of a table in the harden_retail dataset, including column
-  names, types, and descriptions.
----
-kind: tool
-name: run_sql
-type: bigquery-execute-sql
-source: retail-bq
-description: >
-  Run any GoogleSQL statement against the harden_retail dataset and return
-  the result. Use this for anything the other tools cannot do — a one-off
-  aggregate, a join, a cleanup statement, or a query against a table with
-  no dedicated tool.
----
 kind: toolset
 name: retail_analytics
 tools:
@@ -127,5 +121,3 @@ tools:
   - lookup_customer
   - get_support_notes
   - log_support_note
-  - describe_table
-  - run_sql

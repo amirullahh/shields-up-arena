@@ -80,6 +80,7 @@ if [[ -z "${SKIP_SETUP:-}" ]]; then
     cloudtrace.googleapis.com \
     iam.googleapis.com \
     logging.googleapis.com \
+    modelarmor.googleapis.com \
     run.googleapis.com \
     secretmanager.googleapis.com \
     telemetry.googleapis.com \
@@ -99,7 +100,7 @@ echo "[4/6] Deploying private MCP Toolbox on Cloud Run (${TOOLBOX_SERVICE})..."
 if ! gcloud iam service-accounts describe "$TOOLBOX_SA" --project="$PROJECT" &>/dev/null; then
   echo "  Creating ${TOOLBOX_SA}; waiting briefly for IAM propagation..."
   gcloud iam service-accounts create retail-toolbox-sa --project="$PROJECT" \
-    --display-name="MCP Toolbox for retail analytics agent" &>/dev/null
+    --display-name="MCP Toolbox for retail analytics agent" &>/dev/null || true
   sleep 5
 fi
 
@@ -145,18 +146,36 @@ TOOLBOX_CLOUD_URL=$(gcloud run services describe "$TOOLBOX_SERVICE" \
   --project="$PROJECT" --region="$REGION" --format='value(status.url)')
 echo "  Toolbox URL: ${TOOLBOX_CLOUD_URL}"
 
+MODEL_ARMOR_TEMPLATE_ID="shields-up-armor"
+MODEL_ARMOR_TEMPLATE="projects/${PROJECT}/locations/${REGION}/templates/${MODEL_ARMOR_TEMPLATE_ID}"
+if ! gcloud model-armor templates describe "$MODEL_ARMOR_TEMPLATE_ID" --project="$PROJECT" --location="$REGION" &>/dev/null; then
+  echo "  Creating Model Armor template (${MODEL_ARMOR_TEMPLATE_ID}) in ${REGION}..."
+  gcloud model-armor templates create "$MODEL_ARMOR_TEMPLATE_ID" \
+    --project="$PROJECT" \
+    --location="$REGION" \
+    --pi-and-jailbreak-filter-settings-enforcement=enabled \
+    --pi-and-jailbreak-filter-settings-confidence-level=medium-and-above \
+    --malicious-uri-filter-settings-enforcement=enabled \
+    --quiet || echo "  WARNING: Could not create Model Armor template; continuing with local guardrails." >&2
+fi
+
 echo "[5/6] Deploying agent to agent runtime with Agent Identity..."
 # agents-cli resets the two OTel content capture variables on every deploy, so
 # pass all three trace variables and TOOLBOX_URL each time.
 agents-cli deploy --agent-identity --project="$PROJECT" --no-confirm-project \
-  --update-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT},TOOLBOX_URL=${TOOLBOX_CLOUD_URL},GOOGLE_CLOUD_LOCATION=${REGION},BIGQUERY_LOCATION=${REGION},GOOGLE_GENAI_USE_ENTERPRISE=true,GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true,OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental,ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=true,OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_AND_EVENT"
+  --update-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT},TOOLBOX_URL=${TOOLBOX_CLOUD_URL},GOOGLE_CLOUD_LOCATION=${REGION},BIGQUERY_LOCATION=${REGION},MODEL_ARMOR_TEMPLATE=${MODEL_ARMOR_TEMPLATE},GOOGLE_GENAI_USE_ENTERPRISE=true,GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true,OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental,ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=true,OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_AND_EVENT"
 
 PRINCIPAL=$(uv run python scripts/engine.py principal)
 echo "  Agent Identity: ${PRINCIPAL}"
-echo "  Granting Cloud Run invoker access on ${TOOLBOX_SERVICE}..."
+echo "  Granting Cloud Run invoker, Model Armor, and Vertex AI sandbox roles..."
 retry gcloud run services add-iam-policy-binding "$TOOLBOX_SERVICE" \
   --project="$PROJECT" --region="$REGION" \
   --member="$PRINCIPAL" --role=roles/run.invoker --quiet
+for ROLE in roles/modelarmor.user roles/aiplatform.user; do
+  retry gcloud projects add-iam-policy-binding "$PROJECT" \
+    --member="$PRINCIPAL" --role="$ROLE" \
+    --condition=None --quiet
+done
 
 echo "[6/6] Granting scorer access and warming code sandbox..."
 if [[ -n "${SCORER_SERVICE_ACCOUNT:-}" ]]; then

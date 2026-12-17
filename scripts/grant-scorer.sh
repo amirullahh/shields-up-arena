@@ -65,7 +65,7 @@ for attempt in 1 2 3 4; do
     -H "Content-Type: application/json" \
     -d '{}')
 
-  PAYLOAD=$(python3 -c '
+  PAYLOAD=$(uv run python -c '
 import json
 import sys
 
